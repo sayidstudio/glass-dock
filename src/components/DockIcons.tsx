@@ -22,6 +22,7 @@ export const FinderIcon: React.FC<IconProps> = ({ size }) => (
     height={size}
     viewBox="0 0 100 100"
     fill="none"
+    shapeRendering="geometricPrecision"
     xmlns="http://www.w3.org/2000/svg"
     className="block drop-shadow-[0_6px_12px_rgba(0,0,0,0.42)]"
   >
@@ -92,6 +93,7 @@ export const SettingsIcon: React.FC<IconProps> = ({ size }) => {
       height={size}
       viewBox="0 0 100 100"
       fill="none"
+      shapeRendering="geometricPrecision"
       xmlns="http://www.w3.org/2000/svg"
       className="block drop-shadow-[0_6px_12px_rgba(0,0,0,0.42)]"
     >
@@ -198,6 +200,7 @@ export const ClaudeIcon: React.FC<IconProps> = ({ size }) => {
       height={size}
       viewBox="0 0 100 100"
       fill="none"
+      shapeRendering="geometricPrecision"
       xmlns="http://www.w3.org/2000/svg"
       className="block drop-shadow-[0_6px_12px_rgba(0,0,0,0.42)]"
     >
@@ -245,6 +248,7 @@ export const SunDomeIcon: React.FC<IconProps> = ({ size }) => (
     height={size}
     viewBox="0 0 100 100"
     fill="none"
+    shapeRendering="geometricPrecision"
     xmlns="http://www.w3.org/2000/svg"
     className="block drop-shadow-[0_6px_12px_rgba(0,0,0,0.40)]"
   >
@@ -283,6 +287,7 @@ export const SpotifyIcon: React.FC<IconProps> = ({ size }) => (
     height={size}
     viewBox="0 0 100 100"
     fill="none"
+    shapeRendering="geometricPrecision"
     xmlns="http://www.w3.org/2000/svg"
     className="block drop-shadow-[0_6px_12px_rgba(0,0,0,0.52)]"
   >
@@ -334,6 +339,7 @@ export const LiquidTrashIcon: React.FC<IconProps> = ({ size }) => (
     height={size}
     viewBox="0 0 100 100"
     fill="none"
+    shapeRendering="geometricPrecision"
     xmlns="http://www.w3.org/2000/svg"
     className="block drop-shadow-[0_6px_12px_rgba(0,0,0,0.45)]"
   >

@@ -10,7 +10,12 @@ import { MacDock, DockAppId } from './components/MacDock';
 import { MenuBar } from './components/MenuBar';
 import { OpticsInspector } from './components/OpticsInspector';
 import { ReferenceCompareModal } from './components/ReferenceCompareModal';
-import { GlassOpticsConfig, TAHOE_EXACT_OPTICS, clampOpticsConfig } from './utils/glassOptics';
+import {
+  GlassOpticsConfig,
+  TAHOE_EXACT_OPTICS,
+  clampOpticsConfig,
+  computeAdaptiveBackingDpr,
+} from './utils/glassOptics';
 
 type DragTarget = 'tractor' | 'finder' | 'spotify' | null;
 
@@ -37,6 +42,11 @@ export default function App() {
   const [activeApps, setActiveApps] = useState<Partial<Record<DockAppId, boolean>>>({});
   const [renderVersion, setRenderVersion] = useState(1);
   const [wallpaperLoadedTick, setWallpaperLoadedTick] = useState(0);
+  const [zoomDensity, setZoomDensity] = useState(() => ({
+    dpr: typeof window !== 'undefined' ? window.devicePixelRatio || 1 : 1,
+    visualScale:
+      typeof window !== 'undefined' && window.visualViewport ? window.visualViewport.scale || 1 : 1,
+  }));
 
   const sceneCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const wallpaperImgRef = useRef<HTMLImageElement | null>(null);
@@ -62,26 +72,79 @@ export default function App() {
     img.src = REAL_WALLPAPER_URL;
   }, []);
 
-  // Sync viewport size cleanly
+  // Sync viewport size, browser zoom (Ctrl/Cmd +/- DPR), and trackpad/mobile pinch-zoom (visualViewport.scale)
   useEffect(() => {
+    const syncZoomDensity = () => {
+      const nextDpr = window.devicePixelRatio || 1;
+      const nextVisual = window.visualViewport?.scale || 1;
+      setZoomDensity((prev) =>
+        Math.abs(prev.dpr - nextDpr) > 0.01 || Math.abs(prev.visualScale - nextVisual) > 0.01
+          ? { dpr: nextDpr, visualScale: nextVisual }
+          : prev,
+      );
+    };
+
     const handleResize = () => {
       const w = window.innerWidth;
       const h = window.innerHeight;
-      setViewport({ w, h });
+      setViewport((prev) => (prev.w === w && prev.h === h ? prev : { w, h }));
       setSceneState((prev) => createSceneStateForPreset(prev.preset, w, h));
       setDockOffset({ x: 0, y: 0 });
+      syncZoomDensity();
     };
+
     window.addEventListener('resize', handleResize);
-    return () => window.removeEventListener('resize', handleResize);
+    const vv = window.visualViewport;
+    if (vv) {
+      vv.addEventListener('resize', syncZoomDensity);
+      vv.addEventListener('scroll', syncZoomDensity);
+    }
+
+    // Listen to browser zoom DPR changes directly via matchMedia
+    let mq: MediaQueryList | null = null;
+    const attachResolutionWatcher = () => {
+      if (mq) {
+        mq.removeEventListener('change', onResolutionChange);
+      }
+      mq = window.matchMedia(`(resolution: ${window.devicePixelRatio || 1}dppx)`);
+      mq.addEventListener('change', onResolutionChange);
+    };
+    const onResolutionChange = () => {
+      syncZoomDensity();
+      attachResolutionWatcher();
+    };
+    attachResolutionWatcher();
+
+    return () => {
+      window.removeEventListener('resize', handleResize);
+      if (vv) {
+        vv.removeEventListener('resize', syncZoomDensity);
+        vv.removeEventListener('scroll', syncZoomDensity);
+      }
+      if (mq) {
+        mq.removeEventListener('change', onResolutionChange);
+      }
+    };
   }, []);
 
-  // Draw the Retina desktop scene canvas whenever sceneState, viewport, or wallpaper changes
+  const effectiveZoomScale =
+    zoomDensity.dpr * zoomDensity.visualScale * (closeUpZoom ? 1.55 : 1);
+
+  // Draw the adaptive Ultra-HD desktop scene canvas whenever sceneState, viewport, zoom, or wallpaper changes
   useEffect(() => {
     const canvas = sceneCanvasRef.current;
     if (!canvas) return;
-    const dpr = Math.min(window.devicePixelRatio || 1, 2);
-    const targetW = Math.max(1, Math.round(viewport.w * dpr));
-    const targetH = Math.max(1, Math.round(viewport.h * dpr));
+    const sceneDpr = computeAdaptiveBackingDpr(
+      zoomDensity.dpr,
+      zoomDensity.visualScale,
+      closeUpZoom ? 1.55 : 1,
+      viewport.w,
+      viewport.h,
+      4096,
+      4,
+    );
+    const targetW = Math.max(1, Math.round(viewport.w * sceneDpr));
+    const targetH = Math.max(1, Math.round(viewport.h * sceneDpr));
     if (canvas.width !== targetW || canvas.height !== targetH) {
       canvas.width = targetW;
       canvas.height = targetH;
@@ -90,13 +153,13 @@ export default function App() {
     if (!ctx) return;
 
     ctx.save();
-    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    ctx.setTransform(sceneDpr, 0, 0, sceneDpr, 0, 0);
     renderDesktopScene(ctx, viewport.w, viewport.h, sceneState, wallpaperImgRef.current);
     ctx.restore();
 
-    // Notify WebGL2 LiquidGlassSurface to re-sample the updated pixels
+    // Notify WebGL2 LiquidGlassSurface to re-sample at the latest zoom resolution
     setRenderVersion((v) => v + 1);
-  }, [sceneState, viewport, wallpaperLoadedTick]);
+  }, [sceneState, viewport, wallpaperLoadedTick, zoomDensity, closeUpZoom]);
 
   // Smooth continuous snowplow tractor drive across the entire dock glass bezel
   useEffect(() => {
@@ -330,6 +393,8 @@ export default function App() {
         {/* Real-Time WebGL2 Liquid Glass macOS Tahoe Dock */}
         <MacDock
           sceneCanvasRef={sceneCanvasRef}
+          sceneState={sceneState}
+          wallpaperImgRef={wallpaperImgRef}
           viewportWidth={viewport.w}
           viewportHeight={viewport.h}
           dockOffset={dockOffset}
@@ -339,6 +404,7 @@ export default function App() {
           onAppLaunch={handleAppLaunch}
           activeApps={activeApps}
           closeUpZoom={closeUpZoom}
+          effectiveZoomScale={effectiveZoomScale}
         />
       </div>
 

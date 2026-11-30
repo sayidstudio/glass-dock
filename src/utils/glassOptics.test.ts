@@ -9,6 +9,7 @@ import {
   computeSnellDisplacement,
   computeChromaticDisplacements,
   schlickFresnel,
+  computeAdaptiveBackingDpr,
 } from './glassOptics';
 
 test('roundedBoxSDF returns negative inside, zero on edge, positive outside', () => {
@@ -92,4 +93,19 @@ test('clampOpticsConfig clamps extreme inputs and preserves valid defaults', () 
   assert.equal(clamped.blurRadius, 0);
   assert.equal(clamped.dispersion, TAHOE_EXACT_OPTICS.dispersion);
   assert.equal(clamped.bevelWidth, 6);
+});
+
+test('computeAdaptiveBackingDpr scales up smoothly on zoom and respects GPU texture limits', () => {
+  // 2x Retina + 2.5x pinch zoom on a 580x226 dock -> 5x crisp supersampling
+  const zoomedDock = computeAdaptiveBackingDpr(2, 2.5, 1, 580, 226, 4096, 6);
+  assert.equal(zoomedDock, 5);
+
+  // Full viewport 1440x900 at 4x zoom safely clamps to 4096/1440 ≈ 2.844
+  const fullScene = computeAdaptiveBackingDpr(2, 2, 1, 1440, 900, 4096, 4);
+  assert.ok(fullScene * 1440 <= 4096.001);
+  assert.ok(fullScene > 2.8);
+
+  // Extreme zoom respects maxDpr cap
+  const capped = computeAdaptiveBackingDpr(4, 3, 1.55, 580, 226, 4096, 6);
+  assert.equal(capped, 6);
 });

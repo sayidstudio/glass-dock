@@ -199,3 +199,32 @@ export function schlickFresnel(cosTheta: number, ior: number): number {
   const clamped = Math.min(1, Math.max(0, 1 - cosTheta));
   return r0 + (1 - r0) * Math.pow(clamped, 5);
 }
+
+/**
+ * Computes the optimal backing-store pixel density for zooming into the dock without blur,
+ * scaling smoothly with browser zoom (DPR), pinch-zoom (visualViewport.scale), and Close-Up mode
+ * while safely staying within the GPU's maximum texture dimension.
+ */
+export function computeAdaptiveBackingDpr(
+  devicePixelRatio: number,
+  visualViewportScale: number,
+  uiZoomScale: number,
+  cssWidth: number,
+  cssHeight: number,
+  maxBackingDimension = 4096,
+  maxDpr = 6,
+): number {
+  const safeDpr = Number.isFinite(devicePixelRatio) && devicePixelRatio > 0 ? devicePixelRatio : 1;
+  const safeVisual =
+    Number.isFinite(visualViewportScale) && visualViewportScale > 0 ? visualViewportScale : 1;
+  const safeUi = Number.isFinite(uiZoomScale) && uiZoomScale > 0 ? uiZoomScale : 1;
+  const desired = Math.min(maxDpr, Math.max(1, safeDpr * safeVisual * safeUi));
+
+  const safeW = Math.max(1, cssWidth);
+  const safeH = Math.max(1, cssHeight);
+  const maxByWidth = maxBackingDimension / safeW;
+  const maxByHeight = maxBackingDimension / safeH;
+
+  return Math.max(1, Math.min(desired, maxByWidth, maxByHeight));
+}
+

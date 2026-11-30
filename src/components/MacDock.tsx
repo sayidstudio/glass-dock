@@ -10,11 +10,14 @@ import {
 import { LiquidGlassSurface } from './LiquidGlassSurface';
 import { GlassOpticsConfig } from '../utils/glassOptics';
 import { TAHOE_DOCK_METRICS, computeDockSlots } from '../utils/dockPhysics';
+import { DesktopSceneState } from '../scene/desktopRenderer';
 
 export type DockAppId = 'finder' | 'settings' | 'claude' | 'sun' | 'spotify' | 'trash';
 
 export interface MacDockProps {
   sceneCanvasRef: React.RefObject<HTMLCanvasElement | null>;
+  sceneState: DesktopSceneState;
+  wallpaperImgRef: React.RefObject<HTMLImageElement | null>;
   viewportWidth: number;
   viewportHeight: number;
   /** Offset from default centered bottom position (supports dragging dock to inspect optics anywhere!) */
@@ -26,6 +29,8 @@ export interface MacDockProps {
   activeApps: Partial<Record<DockAppId, boolean>>;
   /** Optional scale transform for Close-Up macro inspection mode (matching Ref #5 & #6!) */
   closeUpZoom: boolean;
+  /** Combined DPR * pinch-zoom * close-up zoom multiplier for razor-sharp supersampling */
+  effectiveZoomScale: number;
 }
 
 interface AppItemDef {
@@ -44,6 +49,8 @@ const DOCK_APPS: AppItemDef[] = [
 
 export const MacDock: React.FC<MacDockProps> = ({
   sceneCanvasRef,
+  sceneState,
+  wallpaperImgRef,
   viewportWidth,
   viewportHeight,
   dockOffset,
@@ -53,6 +60,7 @@ export const MacDock: React.FC<MacDockProps> = ({
   onAppLaunch,
   activeApps,
   closeUpZoom,
+  effectiveZoomScale,
 }) => {
   const [cursorLocalX, setCursorLocalX] = useState<number | null>(null);
   const [hoveredId, setHoveredId] = useState<DockAppId | null>(null);
@@ -168,12 +176,17 @@ export const MacDock: React.FC<MacDockProps> = ({
       {/* Layer 1: Physically-Based Real-Time WebGL2 Liquid Glass Optical Capsule */}
       <LiquidGlassSurface
         sceneCanvasRef={sceneCanvasRef}
+        sceneState={sceneState}
+        wallpaperImgRef={wallpaperImgRef}
+        viewportWidth={viewportWidth}
+        viewportHeight={viewportHeight}
         dockLeft={dockLeft}
         dockTop={dockTop}
         dockWidth={dockWidth}
         dockHeight={dockHeight}
         optics={optics}
         renderVersion={renderVersion}
+        effectiveZoomScale={effectiveZoomScale}
       />
 
       {/* Layer 2: Interactive macOS Tahoe App Icons + Glass Divider + Liquid Trash */}

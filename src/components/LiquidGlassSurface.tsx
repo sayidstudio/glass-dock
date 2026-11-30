@@ -1,9 +1,17 @@
 import React, { useEffect, useRef } from 'react';
-import { GlassOpticsConfig } from '../utils/glassOptics';
+import { GlassOpticsConfig, computeAdaptiveBackingDpr } from '../utils/glassOptics';
+import { DesktopSceneState, renderDesktopScene } from '../scene/desktopRenderer';
 
 export interface LiquidGlassSurfaceProps {
-  /** Source desktop canvas to sample pixels from in real time */
+  /** Source desktop canvas fallback */
   sceneCanvasRef: React.RefObject<HTMLCanvasElement | null>;
+  /** Direct scene state for zero-loss vector rendering at up to 6x zoom DPR */
+  sceneState: DesktopSceneState;
+  /** Loaded desktop wallpaper image reference */
+  wallpaperImgRef: React.RefObject<HTMLImageElement | null>;
+  /** Viewport logical CSS dimensions */
+  viewportWidth: number;
+  viewportHeight: number;
   /** Dock capsule position in viewport CSS coordinates */
   dockLeft: number;
   dockTop: number;
@@ -13,6 +21,8 @@ export interface LiquidGlassSurfaceProps {
   optics: GlassOpticsConfig;
   /** Monotonically increasing render counter triggering an on-demand GPU draw */
   renderVersion: number;
+  /** Effective zoom scale (DPR * pinch-zoom * Close-Up zoom) for ultra-sharp backing store */
+  effectiveZoomScale: number;
 }
 
 const VERTEX_SHADER_SRC = `#version 300 es
@@ -59,6 +69,7 @@ uniform float u_specularIntensity;
 uniform float u_saturation;
 uniform float u_tintOpacity;
 uniform float u_cornerRadius;
+uniform float u_dpr;
 
 // Continuous macOS Tahoe capsule corner SDF (exact measured corner curvature n = 2.05)
 float sdSquircleBox(vec2 p, vec2 halfSize, float r) {
@@ -254,8 +265,9 @@ void main() {
 
   glassColor += rimTint * rimLight;
 
-  // Clean anti-aliased capsule silhouette composited over whisper-soft shadow
-  float capsuleAlpha = 1.0 - smoothstep(-0.75, 0.75, d);
+  // Clean resolution-adaptive anti-aliased capsule silhouette (always ~0.75 physical px sharp at any zoom!)
+  float aa = clamp(0.75 / max(u_dpr, 1.0), 0.14, 0.75);
+  float capsuleAlpha = 1.0 - smoothstep(-aa, aa, d);
   vec3 finalRgb = mix(vec3(0.0), clamp(glassColor, 0.0, 1.0), capsuleAlpha);
   float finalAlpha = max(capsuleAlpha, shadowAlpha * (1.0 - capsuleAlpha));
 
@@ -285,18 +297,24 @@ interface GlState {
   cropCtx: CanvasRenderingContext2D;
   uniforms: Record<string, WebGLUniformLocation | null>;
   isSoftwareGl: boolean;
+  maxTextureSize: number;
 }
 
 const MARGIN_CSS = 72;
 
 export const LiquidGlassSurface: React.FC<LiquidGlassSurfaceProps> = ({
   sceneCanvasRef,
+  sceneState,
+  wallpaperImgRef,
+  viewportWidth,
+  viewportHeight,
   dockLeft,
   dockTop,
   dockWidth,
   dockHeight,
   optics,
   renderVersion,
+  effectiveZoomScale,
 }) => {
   const glCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const glStateRef = useRef<GlState | null>(null);
@@ -402,11 +420,14 @@ export const LiquidGlassSurface: React.FC<LiquidGlassSurfaceProps> = ({
       'u_saturation',
       'u_tintOpacity',
       'u_cornerRadius',
+      'u_dpr',
     ];
     const uniforms: Record<string, WebGLUniformLocation | null> = {};
     for (const name of uniformNames) {
       uniforms[name] = gl.getUniformLocation(program, name);
     }
+
+    const maxTextureSize = Math.min(4096, Number(gl.getParameter(gl.MAX_TEXTURE_SIZE)) || 4096);
 
     glStateRef.current = {
       gl,
@@ -417,6 +438,7 @@ export const LiquidGlassSurface: React.FC<LiquidGlassSurfaceProps> = ({
       cropCtx,
       uniforms,
       isSoftwareGl,
+      maxTextureSize,
     };
 
     return () => {
@@ -430,23 +452,41 @@ export const LiquidGlassSurface: React.FC<LiquidGlassSurfaceProps> = ({
     };
   }, []);
 
-  // On-demand render whenever desktop scene, dock position/size, or optical parameters change
+  // On-demand render whenever desktop scene, dock position/size, zoom density, or optics change
   useEffect(() => {
     const state = glStateRef.current;
     const glCanvas = glCanvasRef.current;
-    const sceneCanvas = sceneCanvasRef.current;
-    if (!state || !glCanvas || !sceneCanvas || contextLostRef.current) return;
-    if (dockWidth <= 0 || dockHeight <= 0 || sceneCanvas.width <= 0 || sceneCanvas.height <= 0) {
+    if (!state || !glCanvas || contextLostRef.current) return;
+    if (dockWidth <= 0 || dockHeight <= 0 || viewportWidth <= 0 || viewportHeight <= 0) {
       return;
     }
 
-    const { gl, program, vao, texture, cropCanvas, cropCtx, uniforms, isSoftwareGl } = state;
+    const {
+      gl,
+      program,
+      vao,
+      texture,
+      cropCanvas,
+      cropCtx,
+      uniforms,
+      isSoftwareGl,
+      maxTextureSize,
+    } = state;
 
     const cssW = Math.ceil(dockWidth + MARGIN_CSS * 2);
     const cssH = Math.ceil(dockHeight + MARGIN_CSS * 2);
-    const dpr = isSoftwareGl
-      ? Math.min(window.devicePixelRatio || 1, 1.5)
-      : Math.min(window.devicePixelRatio || 1, 2);
+    // Keep glass razor sharp at any zoom level: up to 6x native supersampling on hardware GPUs
+    // (capped cleanly at 2.5x only on software SwiftShader so headless renders stay instant)
+    const desiredScale = Math.max(effectiveZoomScale, isSoftwareGl ? 1.5 : 2.0);
+    const dpr = computeAdaptiveBackingDpr(
+      desiredScale,
+      1,
+      1,
+      cssW,
+      cssH,
+      maxTextureSize,
+      isSoftwareGl ? 2.5 : 6.0,
+    );
     const targetW = Math.max(1, Math.round(cssW * dpr));
     const targetH = Math.max(1, Math.round(cssH * dpr));
 
@@ -460,63 +500,69 @@ export const LiquidGlassSurface: React.FC<LiquidGlassSurfaceProps> = ({
       cropCanvas.height = targetH;
     }
 
-    // Compute scale of source scene canvas (backing pixels / CSS viewport pixels)
-    const sceneCssW = sceneCanvas.clientWidth || window.innerWidth || 1440;
-    const sceneCssH = sceneCanvas.clientHeight || window.innerHeight || 900;
-    const scaleX = sceneCanvas.width / sceneCssW;
-    const scaleY = sceneCanvas.height / sceneCssH;
-
-    // Extract cropped desktop slice around the dock (including MARGIN_CSS on all sides for refraction rays)
     const srcCssX = dockLeft - MARGIN_CSS;
     const srcCssY = dockTop - MARGIN_CSS;
-    const srcPxX = srcCssX * scaleX;
-    const srcPxY = srcCssY * scaleY;
-    const srcPxW = cssW * scaleX;
-    const srcPxH = cssH * scaleY;
 
+    // Fill edge fallback with dark twilight hue so refraction near bottom viewport edge never samples empty void
+    cropCtx.setTransform(1, 0, 0, 1, 0, 0);
     cropCtx.clearRect(0, 0, targetW, targetH);
-    // Fill edge fallback with dark twilight hue so refraction near very bottom edge of viewport never samples transparent void
     cropCtx.fillStyle = '#1b203e';
     cropCtx.fillRect(0, 0, targetW, targetH);
 
-    // Clamped source rect so drawImage stays crisp across all browsers even when margin extends below viewport bottom
-    const clampedSx = Math.max(0, srcPxX);
-    const clampedSy = Math.max(0, srcPxY);
-    const clampedEx = Math.min(sceneCanvas.width, srcPxX + srcPxW);
-    const clampedEy = Math.min(sceneCanvas.height, srcPxY + srcPxH);
-    const validSw = clampedEx - clampedSx;
-    const validSh = clampedEy - clampedSy;
+    // Direct vector + full-res wallpaper render into cropCanvas at native zoom DPR (up to 6x!)
+    // Zero upscaling loss even when zooming 500% right into the curved glass rim!
+    cropCtx.save();
+    const visibleTopPx = Math.max(0, Math.round((0 - srcCssY) * dpr));
+    const visibleBottomPx = Math.min(targetH, Math.round((viewportHeight - srcCssY) * dpr));
+    const visibleLeftPx = Math.max(0, Math.round((0 - srcCssX) * dpr));
+    const visibleRightPx = Math.min(targetW, Math.round((viewportWidth - srcCssX) * dpr));
 
-    if (validSw > 0 && validSh > 0) {
-      const dx = ((clampedSx - srcPxX) / srcPxW) * targetW;
-      const dy = ((clampedSy - srcPxY) / srcPxH) * targetH;
-      const dw = (validSw / srcPxW) * targetW;
-      const dh = (validSh / srcPxH) * targetH;
-      cropCtx.drawImage(sceneCanvas, clampedSx, clampedSy, validSw, validSh, dx, dy, dw, dh);
+    if (visibleRightPx > visibleLeftPx && visibleBottomPx > visibleTopPx) {
+      cropCtx.beginPath();
+      cropCtx.rect(
+        visibleLeftPx,
+        visibleTopPx,
+        visibleRightPx - visibleLeftPx,
+        visibleBottomPx - visibleTopPx,
+      );
+      cropCtx.clip();
+      cropCtx.setTransform(dpr, 0, 0, dpr, -srcCssX * dpr, -srcCssY * dpr);
+      renderDesktopScene(
+        cropCtx,
+        viewportWidth,
+        viewportHeight,
+        sceneState,
+        wallpaperImgRef.current,
+      );
+    } else if (sceneCanvasRef.current) {
+      // Fallback copy if viewport bounds degenerate
+      cropCtx.drawImage(sceneCanvasRef.current, 0, 0, targetW, targetH);
+    }
+    cropCtx.restore();
 
-      // Mirror-pad the bottom edge below viewport so bottom bevel refraction naturally reflects the snowy bottom edge!
-      const bottomGap = targetH - (dy + dh);
-      if (bottomGap > 1) {
-        cropCtx.save();
-        cropCtx.translate(0, dy + dh);
-        cropCtx.scale(1, -1);
-        const stripH = Math.min(dh, bottomGap + 2);
-        cropCtx.drawImage(
-          cropCanvas,
-          dx,
-          Math.max(0, dy + dh - stripH),
-          dw,
-          stripH,
-          dx,
-          -stripH,
-          dw,
-          stripH,
-        );
-        cropCtx.restore();
-      }
+    // Mirror-pad below viewport bottom edge so bottom bevel refraction naturally reflects the snow strip
+    const bottomGap = targetH - visibleBottomPx;
+    if (bottomGap > 1 && visibleBottomPx > visibleTopPx && visibleRightPx > visibleLeftPx) {
+      cropCtx.save();
+      cropCtx.setTransform(1, 0, 0, 1, 0, 0);
+      cropCtx.translate(0, visibleBottomPx);
+      cropCtx.scale(1, -1);
+      const stripH = Math.min(visibleBottomPx - visibleTopPx, bottomGap + 2);
+      cropCtx.drawImage(
+        cropCanvas,
+        visibleLeftPx,
+        Math.max(visibleTopPx, visibleBottomPx - stripH),
+        visibleRightPx - visibleLeftPx,
+        stripH,
+        visibleLeftPx,
+        -stripH,
+        visibleRightPx - visibleLeftPx,
+        stripH,
+      );
+      cropCtx.restore();
     }
 
-    // Upload cropped desktop texture to WebGL2
+    // Upload ultra-high-resolution cropped desktop texture to WebGL2
     gl.activeTexture(gl.TEXTURE0);
     gl.bindTexture(gl.TEXTURE_2D, texture);
     gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, cropCanvas);
@@ -542,11 +588,25 @@ export const LiquidGlassSurface: React.FC<LiquidGlassSurfaceProps> = ({
     gl.uniform1f(uniforms.u_saturation, optics.saturation);
     gl.uniform1f(uniforms.u_tintOpacity, optics.tintOpacity);
     gl.uniform1f(uniforms.u_cornerRadius, optics.cornerRadius);
+    gl.uniform1f(uniforms.u_dpr, dpr);
 
     gl.bindVertexArray(vao);
     gl.drawArrays(gl.TRIANGLES, 0, 6);
     gl.bindVertexArray(null);
-  }, [sceneCanvasRef, dockLeft, dockTop, dockWidth, dockHeight, optics, renderVersion]);
+  }, [
+    sceneCanvasRef,
+    sceneState,
+    wallpaperImgRef,
+    viewportWidth,
+    viewportHeight,
+    dockLeft,
+    dockTop,
+    dockWidth,
+    dockHeight,
+    optics,
+    renderVersion,
+    effectiveZoomScale,
+  ]);
 
   const cssW = Math.ceil(dockWidth + MARGIN_CSS * 2);
   const cssH = Math.ceil(dockHeight + MARGIN_CSS * 2);
