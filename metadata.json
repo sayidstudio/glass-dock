@@ -1,0 +1,6 @@
+{
+  "name": "macOS Tahoe Liquid Glass Dock",
+  "description": "Physically-based WebGL2 macOS Tahoe Liquid Glass Dock simulator with real-time Snell refraction, curved bevel concavity, RGB chromatic dispersion, Fresnel specular rims, and interactive desktop scenes.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
